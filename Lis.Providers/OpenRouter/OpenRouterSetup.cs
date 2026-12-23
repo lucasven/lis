@@ -55,7 +55,7 @@ public static class OpenRouterSetup {
 
 		OpenAIClient client = new(new ApiKeyCredential(opts.ApiKey), clientOptions);
 
-		return client.GetChatClient(opts.ChatModel).AsIChatClient();
+		return new OpenRouterChatClient(client.GetChatClient(opts.ChatModel).AsIChatClient());
 	}
 
 	private static OpenRouterOptions BuildOptions() => new() {

@@ -354,7 +354,7 @@ public sealed partial class ConversationService(
 					pendingToolMsgIds.Add(entityId);
 			}
 		} catch (Exception ex) when (ex is not OperationCanceledException) {
-			string? errorMsg = this.ClassifyAiError(ex, agent, agentModelSettings);
+			string? errorMsg = ClassifyAiError(ex, agent, agentModelSettings);
 			if (errorMsg is not null) {
 				logger.LogError(ex, "AI provider error in {ChatId}. Model: {Model}, provider: {Provider}, history size: {HistoryCount}. {UserMessage}",
 					message.ChatId, agentModelSettings.Model, agent.Provider, chatHistory.Count, errorMsg);
@@ -652,7 +652,7 @@ public sealed partial class ConversationService(
 		}
 	}
 
-	private string? ClassifyAiError(Exception ex, AgentEntity agent, ModelSettings modelSettings) {
+	internal static string? ClassifyAiError(Exception ex, AgentEntity agent, ModelSettings modelSettings) {
 		string msg = ex.Message;
 
 		// Model not found (Anthropic: "model: X was not found", Codex: similar pattern)
@@ -683,6 +683,11 @@ public sealed partial class ConversationService(
 			string userMsg = rawIdx > 0 ? msg[..rawIdx] : msg;
 			return $"⚠️ Something went wrong with provider '{agent.Provider}': {userMsg}. Try again or use /auth codex if the issue persists.";
 		}
+
+		// OpenRouter API errors (invalid model id, no credits, upstream provider failure).
+		// The provider already put the status code and OpenRouter's own message in the text.
+		if (ex is HttpRequestException && msg.StartsWith("OpenRouter request failed", StringComparison.Ordinal))
+			return $"⚠️ Something went wrong with provider '{agent.Provider}': {msg}. Check the model with /model or try again.";
 
 		// WebSocket transport errors (connection dropped, idle timeout, server closed unexpectedly)
 		if (ex is WebSocketException)
