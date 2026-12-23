@@ -261,17 +261,10 @@ public sealed partial class ConversationService(
 
 		IChatCompletionService chatService = chatClient.AsChatCompletionService();
 
-		int maxTokens = agentModelSettings.MaxTokens;
-
 		// SK→M.E.AI does not forward ExtensionData["thinking"] to the wire — flow it via
 		// AsyncLocal so the provider's HTTP handler can inject it into the request body.
-		JsonObject? thinkingFields = null;
-		if (agentModelSettings.ThinkingEffort is { Length: > 0 } effort) {
-			(thinkingFields, int minMaxTokens) = BuildThinkingFields(agentModelSettings.Model, effort, logger);
-			// Anthropic requires max_tokens > thinking.budget_tokens; for adaptive
-			// xhigh/max, the docs additionally require max_tokens ≥ 64000.
-			if (minMaxTokens > maxTokens) maxTokens = minMaxTokens;
-		}
+		(JsonObject? thinkingFields, int maxTokens) = ResolveThinking(
+			agent.Provider, agentModelSettings.Model, agentModelSettings.ThinkingEffort, agentModelSettings.MaxTokens, logger);
 		ThinkingContext.Pending.Value = thinkingFields;
 
 		Dictionary<string, object> extensionData = new() { ["max_tokens"] = maxTokens };
@@ -697,6 +690,32 @@ public sealed partial class ConversationService(
 	}
 
 	// ── Extended thinking ───────────────────────────────────────────
+
+	/// <summary>
+	/// Resolves the thinking fields and the effective <c>max_tokens</c> for one LLM call.
+	/// The fields are Anthropic Messages API fields and only reach the wire through the
+	/// Anthropic HTTP handler. OpenRouter has no such handler, so the effort is not sent
+	/// there; raising <c>max_tokens</c> for it would only ask for output budget the request
+	/// does not need, which OpenRouter can refuse with 402 when the balance is short.
+	/// </summary>
+	internal static (JsonObject? Fields, int MaxTokens) ResolveThinking(
+		string provider, string model, string? effort, int maxTokens, ILogger logger) {
+		if (effort is not { Length: > 0 }) return (null, maxTokens);
+
+		if (provider.Equals(OpenRouterProviderKey, StringComparison.OrdinalIgnoreCase)) {
+			if (logger.IsEnabled(LogLevel.Debug))
+				logger.LogDebug("Thinking effort '{Effort}' is not forwarded to OpenRouter; max_tokens stays at {MaxTokens}", effort, maxTokens);
+			return (null, maxTokens);
+		}
+
+		(JsonObject? fields, int minMaxTokens) = BuildThinkingFields(model, effort, logger);
+		// Anthropic requires max_tokens > thinking.budget_tokens; for adaptive
+		// xhigh/max, the docs additionally require max_tokens ≥ 64000.
+		return (fields, Math.Max(maxTokens, minMaxTokens));
+	}
+
+	/// <summary>Provider key of OpenRouter agents. Must match <c>OpenRouterSetup.ProviderKey</c>.</summary>
+	internal const string OpenRouterProviderKey = "openrouter";
 
 	/// <summary>
 	/// Builds the top-level request fields ("thinking", "output_config") injected into
