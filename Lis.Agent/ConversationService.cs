@@ -227,6 +227,7 @@ public sealed partial class ConversationService(
 			.Where(m => m.SessionId == session.Id && !m.Queued)
 			.OrderBy(m => m.Timestamp)
 			.ToListAsync(ct);
+		await MessageMediaContent.LoadForSessionAsync(db, session.Id, ct);
 
 		string systemPrompt = await promptComposer.BuildAsync(db, agent.Id, ct, chat, agent);
 
