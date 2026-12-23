@@ -119,6 +119,13 @@ public sealed class MessageEntity {
 
 	[ForeignKey(nameof(SessionId))]
 	public SessionEntity Session { get; set; } = null!;
+
+	/// <summary>
+	/// Files of the message; sort by <see cref="MessageMediaEntity.Position"/> when reading.
+	/// Empty for messages stored before <c>message_media</c> existed: those keep their single
+	/// file in the <c>media_*</c> columns above.
+	/// </summary>
+	public ICollection<MessageMediaEntity> Media { get; set; } = [];
 }
 
 public class MessageEntityConfiguration :IEntityTypeConfiguration<MessageEntity> {

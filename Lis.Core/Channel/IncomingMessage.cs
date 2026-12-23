@@ -18,6 +18,25 @@ public sealed class IncomingMessage {
 	public string? MediaCaption { get; init; }
 	public string? MediaPath { get; init; }
 
+	/// <summary>
+	/// Files of the message, for channels that can deliver more than one per message.
+	/// Channels that only know a single file keep using <see cref="MediaType"/> and
+	/// <see cref="MediaPath"/> and leave this empty.
+	/// </summary>
+	public IReadOnlyList<IncomingMedia> Media { get; init; } = [];
+
+	/// <summary>
+	/// Every file of the message as one list: <see cref="Media"/> when the channel filled it,
+	/// otherwise the single file described by <see cref="MediaType"/> and <see cref="MediaPath"/>.
+	/// </summary>
+	public IReadOnlyList<IncomingMedia> AllMedia {
+		get {
+			if (this.Media.Count > 0) return this.Media;
+			if (this.MediaType is null) return [];
+			return [new IncomingMedia(this.MediaType, this.MediaPath)];
+		}
+	}
+
 	/// <summary>Channel this message came from (e.g. "whatsapp", "telegram", "discord", "mattermost").</summary>
 	public required string Channel { get; init; }
 
