@@ -14,6 +14,7 @@ using Lis.Persistence.Entities;
 using Lis.Tools.Pinchtab;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -105,7 +106,7 @@ public sealed partial class ConversationService(
 		SessionEntity session = await this.EnsureSessionAsync(db, chat, ct);
 		await PersistMessageAsync(db, session, message, queued, ct);
 
-		if (message.MediaType is not null)
+		if (message.AllMedia.Count > 0)
 			await this.ProcessMediaAsync(db, message, ct);
 
 		IChannelClient channel = channelProvider.Get(message.Channel);
@@ -625,25 +626,78 @@ public sealed partial class ConversationService(
 
 	private async Task ProcessMediaAsync(LisDbContext db, IncomingMessage message, CancellationToken ct) {
 		try {
-			ProcessedMedia? media = await mediaProcessor.ProcessAsync(message, ct);
-			if (media is null) return;
+			IReadOnlyList<ProcessedMedia> files = await mediaProcessor.ProcessAsync(message, ct);
+			if (files.Count == 0) return;
 
 			MessageEntity? entity = await db.Messages.FindAsync([message.DbId], ct);
 			if (entity is null) return;
 
-			entity.MediaData     = media.Data;
-			// media_mime_type is varchar(64). A longer type (the Office formats are) would make this
-			// save fail and leave the entity modified for every later save in this scope.
-			entity.MediaMimeType = media.MimeType.Length <= 64 ? media.MimeType : "application/octet-stream";
-
-			if (media.Transcription is { Length: > 0 } transcript)
-				entity.Body = WithAudioText(entity.Body, $"<Audio transcript: {transcript}>");
-			else if (message.MediaType is "audio" or "ptt")
-				entity.Body = WithAudioText(entity.Body, "<Audio message>");
-
+			db.MessageMedia.AddRange(ApplyMedia(entity, files, DateTimeOffset.UtcNow));
 			await db.SaveChangesAsync(ct);
 		} catch (Exception ex) {
 			logger.LogWarning(ex, "Failed to process media for {Id}", message.ExternalId);
+			DiscardPendingMedia(db, message.DbId);
+		}
+	}
+
+	/// <summary>
+	/// Applies the downloaded files to the message and returns one <c>message_media</c> row per
+	/// file. The file at position 0 is also kept in the <c>media_*</c> columns of the message,
+	/// which is what the context builder still reads. Audio files add their transcript, or an
+	/// audio marker, to the body in file order.
+	/// </summary>
+	internal static List<MessageMediaEntity> ApplyMedia(
+		MessageEntity entity, IReadOnlyList<ProcessedMedia> files, DateTimeOffset now) {
+
+		List<MessageMediaEntity> rows = new(files.Count);
+
+		foreach (ProcessedMedia file in files) {
+			rows.Add(new MessageMediaEntity {
+				MessageId = entity.Id,
+				Position  = file.Position,
+				MediaType = file.Type,
+				MimeType  = FitMimeType(file.MimeType, 128),
+				FileName  = file.FileName is { Length: > 256 } longName ? longName[..256] : file.FileName,
+				Data      = file.Data,
+				CreatedAt = now
+			});
+
+			if (file.Position == 0) {
+				entity.MediaData     = file.Data;
+				entity.MediaMimeType = FitMimeType(file.MimeType, 64);
+			}
+
+			if (file.Transcription is { Length: > 0 } transcript)
+				entity.Body = WithAudioText(entity.Body, $"<Audio transcript: {transcript}>");
+			else if (file.Type is "audio" or "ptt")
+				entity.Body = WithAudioText(entity.Body, "<Audio message>");
+		}
+
+		return rows;
+	}
+
+	/// <summary>
+	/// The MIME columns are bounded (<c>media_mime_type</c> is varchar(64), <c>mime_type</c> is
+	/// varchar(128)) and some real types are longer than 64 (the Office formats are). A type
+	/// that does not fit is stored as <c>application/octet-stream</c> instead of failing the save.
+	/// </summary>
+	internal static string FitMimeType(string mimeType, int maxLength) =>
+		mimeType.Length <= maxLength ? mimeType : "application/octet-stream";
+
+	/// <summary>
+	/// Drops what a failed media save left pending. The same context is used for the rest of
+	/// the turn, and rows left in the Added state would make every later save fail too.
+	/// </summary>
+	internal static void DiscardPendingMedia(LisDbContext db, long messageId) {
+		foreach (EntityEntry<MessageMediaEntity> row in db.ChangeTracker.Entries<MessageMediaEntity>().ToList())
+			if (row.State == EntityState.Added && row.Entity.MessageId == messageId)
+				row.State = EntityState.Detached;
+
+		foreach (EntityEntry<MessageEntity> message in db.ChangeTracker.Entries<MessageEntity>().ToList()) {
+			if (message.State != EntityState.Modified || message.Entity.Id != messageId) continue;
+
+			message.CurrentValues.SetValues(message.OriginalValues);
+			message.State = EntityState.Unchanged;
 		}
 	}
 
