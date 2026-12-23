@@ -62,6 +62,11 @@ public sealed class MattermostApiClient(HttpClient http) {
 		return await http.GetByteArrayAsync($"/api/v4/files/{fileId}", ct);
 	}
 
+	[Trace("MattermostApiClient > GetFileInfoAsync")]
+	public async Task<MattermostFileInfo?> GetFileInfoAsync(string fileId, CancellationToken ct = default) {
+		return await http.GetFromJsonAsync<MattermostFileInfo>($"/api/v4/files/{fileId}/info", ct);
+	}
+
 	[Trace("MattermostApiClient > CreateReactionAsync")]
 	public async Task CreateReactionAsync(
 		string userId, string postId, string emojiName, CancellationToken ct = default) {
@@ -107,6 +112,18 @@ public sealed class MattermostPost {
 
 	[JsonPropertyName("root_id")]
 	public string? RootId { get; init; }
+}
+
+/// <summary>Metadata of a file stored in Mattermost (<c>GET /api/v4/files/{id}/info</c>).</summary>
+public sealed class MattermostFileInfo {
+	[JsonPropertyName("id")]
+	public string Id { get; init; } = "";
+
+	[JsonPropertyName("name")]
+	public string? Name { get; init; }
+
+	[JsonPropertyName("mime_type")]
+	public string? MimeType { get; init; }
 }
 
 public sealed class MattermostChannel {

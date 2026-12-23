@@ -632,18 +632,27 @@ public sealed partial class ConversationService(
 			if (entity is null) return;
 
 			entity.MediaData     = media.Data;
-			entity.MediaMimeType = media.MimeType;
+			// media_mime_type is varchar(64). A longer type (the Office formats are) would make this
+			// save fail and leave the entity modified for every later save in this scope.
+			entity.MediaMimeType = media.MimeType.Length <= 64 ? media.MimeType : "application/octet-stream";
 
 			if (media.Transcription is { Length: > 0 } transcript)
-				entity.Body = $"<Audio transcript: {transcript}>";
+				entity.Body = WithAudioText(entity.Body, $"<Audio transcript: {transcript}>");
 			else if (message.MediaType is "audio" or "ptt")
-				entity.Body = "<Audio message>";
+				entity.Body = WithAudioText(entity.Body, "<Audio message>");
 
 			await db.SaveChangesAsync(ct);
 		} catch (Exception ex) {
 			logger.LogWarning(ex, "Failed to process media for {Id}", message.ExternalId);
 		}
 	}
+
+	/// <summary>
+	/// Adds the audio marker to the text the user typed with the audio, instead of replacing it.
+	/// A Mattermost post can carry both a message and an audio file.
+	/// </summary>
+	internal static string WithAudioText(string? body, string audioText) =>
+		string.IsNullOrWhiteSpace(body) ? audioText : $"{body}\n{audioText}";
 
 	internal static string? ClassifyAiError(Exception ex, AgentEntity agent, ModelSettings modelSettings) {
 		string msg = ex.Message;

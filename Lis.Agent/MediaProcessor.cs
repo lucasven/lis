@@ -35,11 +35,26 @@ public sealed class MediaProcessor(
 			return null;
 		}
 
+		IReadOnlyList<IncomingMedia> reported = message.AllMedia;
+		string mimeType = PickMimeType(download.MimeType, reported.Count > 0 ? reported[0].MimeType : null);
+
 		string? transcription = message.MediaType is "audio" or "ptt"
-			? await this.TranscribeAsync(download.Data, download.MimeType, ct)
+			? await this.TranscribeAsync(download.Data, mimeType, ct)
 			: null;
 
-		return new ProcessedMedia(download.Data, download.MimeType, transcription);
+		return new ProcessedMedia(download.Data, mimeType, transcription);
+	}
+
+	/// <summary>
+	/// MIME type to store: the one from the download, unless the download could not tell
+	/// (<c>application/octet-stream</c>) and the channel had already reported one for the file.
+	/// An image stored as octet-stream would be refused by the model on every turn.
+	/// </summary>
+	internal static string PickMimeType(string downloaded, string? reported) {
+		bool generic = string.IsNullOrWhiteSpace(downloaded)
+		        || downloaded.StartsWith("application/octet-stream", StringComparison.OrdinalIgnoreCase);
+
+		return generic && reported is { Length: > 0 } ? reported : downloaded;
 	}
 
 	private async Task<string?> TranscribeAsync(byte[] data, string mimeType, CancellationToken ct) {
