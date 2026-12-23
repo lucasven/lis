@@ -6,6 +6,8 @@ using Microsoft.SemanticKernel.ChatCompletion;
 
 namespace Lis.Agent;
 
+#pragma warning disable SKEXP0001 // BinaryContent (PDF attachments) is still marked experimental in SK
+
 /// <summary>
 /// Converts a Semantic Kernel ChatHistory into Anthropic's /v1/messages JSON format.
 /// Used by ITokenCounter to count tokens via the count_tokens endpoint.
@@ -65,8 +67,8 @@ public static class ChatHistorySerializer {
 				continue;
 			}
 
-			// User messages with images → multimodal content blocks (for token counting)
-			if (msg.Items.Any(i => i is ImageContent)) {
+			// User messages with images or PDFs → multimodal content blocks (for token counting)
+			if (msg.Items.Any(i => i is BinaryContent)) {
 				JsonArray imgContent = [];
 				foreach (KernelContent item in msg.Items) {
 					if (item is TextContent tc && tc.Text is { Length: > 0 })
@@ -78,6 +80,15 @@ public static class ChatHistorySerializer {
 								["type"]       = "base64",
 								["media_type"] = ic.MimeType ?? "image/jpeg",
 								["data"]       = Convert.ToBase64String(data.ToArray())
+							}
+						});
+					else if (item is BinaryContent bc && bc.Data is { IsEmpty: false } file)
+						imgContent.Add(new JsonObject {
+							["type"]   = "document",
+							["source"] = new JsonObject {
+								["type"]       = "base64",
+								["media_type"] = bc.MimeType ?? "application/pdf",
+								["data"]       = Convert.ToBase64String(file.ToArray())
 							}
 						});
 				}

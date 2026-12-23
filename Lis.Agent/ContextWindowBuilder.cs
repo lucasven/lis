@@ -89,14 +89,8 @@ public sealed class ContextWindowBuilder {
 				ChatMessageContent? skMsg = JsonSerializer.Deserialize<ChatMessageContent>(msg.SkContent, SkJsonOptions);
 				if (skMsg is not null) { history.Add(skMsg); }
 				else { history.AddAssistantMessage(msg.Body ?? "[media]"); }
-			} else if (msg.MediaData is not null && msg.MediaType is "image" or "sticker") {
-				ChatMessageContent imgMsg = new(AuthorRole.User, content: (string?)null);
-				string imgText = msg.Body is { Length: > 0 } bodyText ? bodyText
-					: msg.MediaCaption is { Length: > 0 } caption ? caption
-					: "[image]";
-				imgMsg.Items.Add(new TextContent(UserPrefix(msg, messages) + imgText));
-				imgMsg.Items.Add(new ImageContent(msg.MediaData, msg.MediaMimeType ?? "image/jpeg"));
-				history.Add(imgMsg);
+			} else if (MessageMediaContent.FilesFor(msg) is { Count: > 0 } files) {
+				history.Add(MessageMediaContent.Build(msg, files, UserPrefix(msg, messages)));
 			} else {
 				string body = msg.Body ?? msg.MediaCaption ?? "[media]";
 				if (msg.IsFromMe) history.AddAssistantMessage(body);

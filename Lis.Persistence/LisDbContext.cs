@@ -19,6 +19,7 @@ public class LisDbContext(DbContextOptions<LisDbContext> options) :DbContext(opt
 	public DbSet<ScheduledTaskEntity>       ScheduledTasks     { get; init; } = null!;
 	public DbSet<SkillEntity>               Skills             { get; init; } = null!;
 	public DbSet<ToolDigestEntity>          ToolDigests        { get; init; } = null!;
+	public DbSet<MessageMediaEntity>        MessageMedia       { get; init; } = null!;
 
 	protected override void OnModelCreating(ModelBuilder modelBuilder) {
 		modelBuilder.HasPostgresExtension("vector");

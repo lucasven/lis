@@ -133,6 +133,7 @@ public sealed class CompactionService(
 						.Where(m => m.SessionId == newSession.Id)
 						.OrderBy(m => m.Timestamp)
 						.ToListAsync(ct);
+					await MessageMediaContent.LoadForSessionAsync(db, newSession.Id, ct);
 					ChatHistory newCtx = contextWindowBuilder.Build(
 						systemPrompt, keptMessages, newSession, session, lisOptions.Value);
 

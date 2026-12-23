@@ -90,16 +90,11 @@ public sealed class SubagentRunner(
 
 		ModelSettings modelSettings = AgentService.ToModelSettings(agent);
 
-		int maxTokens = modelSettings.MaxTokens;
-
 		// Scope thinking config to the subagent's own model/effort. This also overrides
 		// any value inherited from the parent conversation's async flow, whose max_tokens
 		// bump doesn't apply here.
-		JsonObject? thinkingFields = null;
-		if (modelSettings.ThinkingEffort is { Length: > 0 } effort) {
-			(thinkingFields, int minMaxTokens) = ConversationService.BuildThinkingFields(modelId, effort, logger);
-			if (minMaxTokens > maxTokens) maxTokens = minMaxTokens;
-		}
+		(JsonObject? thinkingFields, int maxTokens) = ConversationService.ResolveThinking(
+			provider, modelId, modelSettings.ThinkingEffort, modelSettings.MaxTokens, logger);
 		ThinkingContext.Pending.Value = thinkingFields;
 
 		Dictionary<string, object> extensionData = new() { ["max_tokens"] = maxTokens };

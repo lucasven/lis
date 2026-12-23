@@ -16,6 +16,7 @@ using Lis.Providers.Anthropic;
 using Lis.Providers.Embedding;
 using Lis.Providers.OpenAi;
 using Lis.Providers.OpenAi.Codex;
+using Lis.Providers.OpenRouter;
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
@@ -135,8 +136,15 @@ if (Env("ANTHROPIC_ENABLED") == "true") {
 
 if (Env("CODEX_ENABLED") == "true") builder.Services.AddCodex();
 
+// Keyed only: agents opt in with /model openrouter/<vendor>/<model>.
+// Skipped without a key, so a half-filled .env can't stop the process from starting.
+if (Env("OPENROUTER_ENABLED") == "true" && Env("OPENROUTER_API_KEY") is { Length: > 0 })
+	builder.Services.AddOpenRouter();
+
 // Audio transcription (optional — audio messages fall back to placeholder without it)
-if (Env("OPENAI_API_KEY") is { Length: > 0 }) builder.Services.AddOpenAiTranscription();
+// OpenRouter wins when both keys are set
+if (Env("OPENROUTER_API_KEY") is { Length: > 0 }) builder.Services.AddOpenRouterTranscription();
+else if (Env("OPENAI_API_KEY") is { Length: > 0 }) builder.Services.AddOpenAiTranscription();
 
 // Compaction client (keyed IChatClient for summarization — falls back to main)
 if (Env("LIS_COMPACTION_PROVIDER") is { Length: > 0 } compProvider
