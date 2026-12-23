@@ -136,6 +136,11 @@ if (Env("ANTHROPIC_ENABLED") == "true") {
 
 if (Env("CODEX_ENABLED") == "true") builder.Services.AddCodex();
 
+// Keyed only: agents opt in with /model openrouter/<vendor>/<model>.
+// Skipped without a key, so a half-filled .env can't stop the process from starting.
+if (Env("OPENROUTER_ENABLED") == "true" && Env("OPENROUTER_API_KEY") is { Length: > 0 })
+	builder.Services.AddOpenRouter();
+
 // Audio transcription (optional — audio messages fall back to placeholder without it)
 // OpenRouter wins when both keys are set
 if (Env("OPENROUTER_API_KEY") is { Length: > 0 }) builder.Services.AddOpenRouterTranscription();
