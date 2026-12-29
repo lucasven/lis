@@ -716,6 +716,64 @@ namespace Lis.Persistence.Migrations
                     b.ToTable("message");
                 });
 
+            modelBuilder.Entity("Lis.Persistence.Entities.MessageMediaEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id")
+                        .HasJsonPropertyName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasJsonPropertyName("created_at");
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("data");
+
+                    b.Property<string>("FileName")
+                        .HasMaxLength(256)
+                        .HasColumnType("varchar(256)")
+                        .HasColumnName("file_name")
+                        .HasJsonPropertyName("file_name");
+
+                    b.Property<string>("MediaType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)")
+                        .HasColumnName("media_type")
+                        .HasJsonPropertyName("media_type");
+
+                    b.Property<long>("MessageId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("message_id")
+                        .HasJsonPropertyName("message_id");
+
+                    b.Property<string>("MimeType")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("varchar(128)")
+                        .HasColumnName("mime_type")
+                        .HasJsonPropertyName("mime_type");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer")
+                        .HasColumnName("position")
+                        .HasJsonPropertyName("position");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MessageId", "Position")
+                        .IsUnique();
+
+                    b.ToTable("message_media");
+                });
+
             modelBuilder.Entity("Lis.Persistence.Entities.PromptSectionEntity", b =>
                 {
                     b.Property<long>("Id")
@@ -1192,6 +1250,17 @@ namespace Lis.Persistence.Migrations
                     b.Navigation("Session");
                 });
 
+            modelBuilder.Entity("Lis.Persistence.Entities.MessageMediaEntity", b =>
+                {
+                    b.HasOne("Lis.Persistence.Entities.MessageEntity", "Message")
+                        .WithMany("Media")
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+                });
+
             modelBuilder.Entity("Lis.Persistence.Entities.PromptSectionEntity", b =>
                 {
                     b.HasOne("Lis.Persistence.Entities.AgentEntity", "Agent")
@@ -1270,6 +1339,11 @@ namespace Lis.Persistence.Migrations
                     b.Navigation("Identifiers");
 
                     b.Navigation("Memories");
+                });
+
+            modelBuilder.Entity("Lis.Persistence.Entities.MessageEntity", b =>
+                {
+                    b.Navigation("Media");
                 });
 #pragma warning restore 612, 618
         }

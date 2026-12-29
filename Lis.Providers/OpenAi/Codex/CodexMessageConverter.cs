@@ -29,6 +29,14 @@ public static class CodexMessageConverter {
 								["text"] = tc.Text
 							});
 							break;
+						case DataContent dc when dc.Data.Length > 0 && !dc.HasTopLevelMediaType("image"):
+							// This converter only knows how to send images. Anything else used to go out
+							// as input_image too; say that a file was there instead.
+							contentParts.Add(new JsonObject {
+								["type"] = "input_text",
+								["text"] = $"[attached file of type {dc.MediaType} was not sent to the model]"
+							});
+							break;
 						case DataContent dc when dc.Data.Length > 0:
 							string mime = dc.MediaType ?? "image/png";
 							string b64 = Convert.ToBase64String(dc.Data.ToArray());

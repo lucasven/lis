@@ -16,6 +16,7 @@ public sealed class MattermostWebSocketService(
 	IConversationService                     conversationService,
 	IOptions<MattermostOptions>              options,
 	ILoggerFactory                           loggerFactory,
+	IHttpClientFactory                       httpClientFactory,
 	ILogger<MattermostWebSocketService>      logger) : BackgroundService {
 
 	private static readonly TimeSpan InitialBackoff = TimeSpan.FromSeconds(1);
@@ -135,25 +136,10 @@ public sealed class MattermostWebSocketService(
 		}
 
 		bool    isGroup   = channelType is not "D";
-		string? mediaPath = post.FileIds is { Length: > 0 } ? post.FileIds[0] : null;
+		string[] fileIds = post.FileIds ?? [];
 
-		IncomingMessage message = new() {
-			ExternalId     = post.Id,
-			ChatId         = post.ChannelId,
-			SenderId       = post.UserId,
-			SenderName     = senderName,
-			Timestamp      = DateTimeOffset.FromUnixTimeMilliseconds(post.CreateAt),
-			IsFromMe       = false,
-			IsGroup        = isGroup,
-			Body           = post.Message,
-			RepliedId      = string.IsNullOrEmpty(post.RootId) ? null : post.RootId,
-			IsBotMentioned = isBotMentioned,
-			ChatName       = channelName,
-			MediaType      = mediaPath is not null ? "file" : null,
-			MediaPath      = mediaPath,
-			Channel        = "mattermost",
-			AgentName      = bot.AgentName
-		};
+		// File infos sent with the event; ids missing there are looked up before mapping.
+		Dictionary<string, MattermostFileInfo> fileInfos = MattermostMessageMapper.ReadFileInfos(post.Metadata);
 
 		Activity.Current?.SetTag("message.id", post.Id);
 		Activity.Current?.SetTag("chat.id", post.ChannelId);
@@ -161,6 +147,15 @@ public sealed class MattermostWebSocketService(
 
 		_ = Task.Run(async () => {
 			try {
+				if (fileIds.Any(id => !fileInfos.ContainsKey(id))) {
+					MattermostApiClient api = new(httpClientFactory.CreateClient($"mattermost-{bot.AgentName}"));
+					await MattermostMessageMapper.FillMissingFileInfosAsync(api, fileIds, fileInfos, logger, CancellationToken.None);
+				}
+
+				IncomingMessage message = MattermostMessageMapper.ToIncoming(
+					post, bot.AgentName, isGroup, isBotMentioned, senderName, channelName,
+					MattermostMessageMapper.BuildMedia(fileIds, fileInfos));
+
 				await conversationService.HandleIncomingAsync(message, CancellationToken.None);
 			} catch (Exception ex) {
 				logger.LogError(ex, "Error processing Mattermost message {PostId} for {BotName}", post.Id, bot.AgentName);

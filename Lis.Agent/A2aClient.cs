@@ -80,15 +80,10 @@ public sealed partial class A2aClient(
 
 			ModelSettings modelSettings = AgentService.ToModelSettings(agent);
 
-			int maxTokens = modelSettings.MaxTokens;
-
 			// Scope thinking config to the target agent's model/effort (also overrides any
 			// value inherited from a calling conversation's async flow)
-			JsonObject? thinkingFields = null;
-			if (modelSettings.ThinkingEffort is { Length: > 0 } effort) {
-				(thinkingFields, int minMaxTokens) = ConversationService.BuildThinkingFields(modelSettings.Model, effort, logger);
-				if (minMaxTokens > maxTokens) maxTokens = minMaxTokens;
-			}
+			(JsonObject? thinkingFields, int maxTokens) = ConversationService.ResolveThinking(
+				agent.Provider, modelSettings.Model, modelSettings.ThinkingEffort, modelSettings.MaxTokens, logger);
 			ThinkingContext.Pending.Value = thinkingFields;
 
 			Dictionary<string, object> extensionData = new() { ["max_tokens"] = maxTokens };

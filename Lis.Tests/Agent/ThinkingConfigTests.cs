@@ -4,6 +4,7 @@ using Anthropic.SDK.Messaging;
 
 using Lis.Agent;
 using Lis.Providers.Anthropic;
+using Lis.Providers.OpenRouter;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -75,6 +76,67 @@ public class ThinkingConfigTests {
 		(JsonObject? fields, int minMaxTokens) = Build("claude-sonnet-4-20250514", "xhigh");
 		Assert.Null(fields);
 		Assert.Equal(0, minMaxTokens);
+	}
+
+	// ── Per-provider resolution ──────────────────────────────────────
+
+	private static (JsonObject? Fields, int MaxTokens) Resolve(string provider, string model, string? effort, int maxTokens) =>
+		ConversationService.ResolveThinking(provider, model, effort, maxTokens, NullLogger<ConversationService>.Instance);
+
+	[Theory]
+	[InlineData("anthropic/claude-opus-4.8", "max")]
+	[InlineData("anthropic/claude-opus-4.8", "high")]
+	[InlineData("anthropic/claude-opus-4-8", "xhigh")]
+	[InlineData("openai/gpt-5.4-nano", "max")]
+	[InlineData("google/gemini-3.5-flash-lite", "32000")]
+	public void OpenRouter_gets_no_thinking_fields_and_keeps_max_tokens(string model, string effort) {
+		(JsonObject? fields, int maxTokens) = Resolve("openrouter", model, effort, 4096);
+
+		Assert.Null(fields);
+		Assert.Equal(4096, maxTokens);
+	}
+
+	[Fact]
+	public void OpenRouter_provider_key_matches_the_registered_one() {
+		Assert.Equal(OpenRouterSetup.ProviderKey, ConversationService.OpenRouterProviderKey);
+
+		(JsonObject? fields, int maxTokens) = Resolve(OpenRouterSetup.ProviderKey.ToUpperInvariant(), "anthropic/claude-opus-4.8", "max", 4096);
+		Assert.Null(fields);
+		Assert.Equal(4096, maxTokens);
+	}
+
+	[Fact]
+	public void Anthropic_adaptive_max_raises_max_tokens_to_64k() {
+		(JsonObject? fields, int maxTokens) = Resolve("anthropic", "claude-opus-4-8", "max", 4096);
+
+		Assert.NotNull(fields);
+		Assert.Equal("adaptive", fields["thinking"]?["type"]?.GetValue<string>());
+		Assert.Equal(64000, maxTokens);
+	}
+
+	[Fact]
+	public void Anthropic_fixed_budget_raises_max_tokens_above_the_budget() {
+		(JsonObject? fields, int maxTokens) = Resolve("anthropic", "claude-sonnet-4-20250514", "high", 4096);
+
+		Assert.NotNull(fields);
+		Assert.Equal(16000, fields["thinking"]?["budget_tokens"]?.GetValue<int>());
+		Assert.Equal(20096, maxTokens);
+	}
+
+	[Fact]
+	public void Anthropic_keeps_a_max_tokens_already_above_the_minimum() {
+		(_, int maxTokens) = Resolve("anthropic", "claude-sonnet-4-20250514", "low", 16384);
+		Assert.Equal(16384, maxTokens);
+	}
+
+	[Theory]
+	[InlineData(null)]
+	[InlineData("")]
+	public void No_effort_means_no_fields_and_unchanged_max_tokens(string? effort) {
+		(JsonObject? fields, int maxTokens) = Resolve("anthropic", "claude-opus-4-8", effort, 4096);
+
+		Assert.Null(fields);
+		Assert.Equal(4096, maxTokens);
 	}
 
 	// ── Reasoning extraction ────────────────────────────────────────

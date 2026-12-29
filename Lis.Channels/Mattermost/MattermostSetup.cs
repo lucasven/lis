@@ -16,6 +16,9 @@ public static class MattermostSetup {
 		MattermostOptions opts = new() { BaseUrl = baseUrl, Bots = bots };
 		services.AddSingleton(Options.Create(opts));
 
+		// The WebSocket service takes IHttpClientFactory; register it even when no bot is configured.
+		services.AddHttpClient();
+
 		// Register a named HttpClient per bot (each with its own Bearer token)
 		foreach (MattermostBotConfig bot in bots) {
 			services.AddHttpClient($"mattermost-{bot.AgentName}", client => {

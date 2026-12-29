@@ -14,6 +14,7 @@ using Lis.Persistence.Entities;
 using Lis.Tools.Pinchtab;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -105,7 +106,7 @@ public sealed partial class ConversationService(
 		SessionEntity session = await this.EnsureSessionAsync(db, chat, ct);
 		await PersistMessageAsync(db, session, message, queued, ct);
 
-		if (message.MediaType is not null)
+		if (message.AllMedia.Count > 0)
 			await this.ProcessMediaAsync(db, message, ct);
 
 		IChannelClient channel = channelProvider.Get(message.Channel);
@@ -226,6 +227,7 @@ public sealed partial class ConversationService(
 			.Where(m => m.SessionId == session.Id && !m.Queued)
 			.OrderBy(m => m.Timestamp)
 			.ToListAsync(ct);
+		await MessageMediaContent.LoadForSessionAsync(db, session.Id, ct);
 
 		string systemPrompt = await promptComposer.BuildAsync(db, agent.Id, ct, chat, agent);
 
@@ -261,17 +263,10 @@ public sealed partial class ConversationService(
 
 		IChatCompletionService chatService = chatClient.AsChatCompletionService();
 
-		int maxTokens = agentModelSettings.MaxTokens;
-
 		// SK→M.E.AI does not forward ExtensionData["thinking"] to the wire — flow it via
 		// AsyncLocal so the provider's HTTP handler can inject it into the request body.
-		JsonObject? thinkingFields = null;
-		if (agentModelSettings.ThinkingEffort is { Length: > 0 } effort) {
-			(thinkingFields, int minMaxTokens) = BuildThinkingFields(agentModelSettings.Model, effort, logger);
-			// Anthropic requires max_tokens > thinking.budget_tokens; for adaptive
-			// xhigh/max, the docs additionally require max_tokens ≥ 64000.
-			if (minMaxTokens > maxTokens) maxTokens = minMaxTokens;
-		}
+		(JsonObject? thinkingFields, int maxTokens) = ResolveThinking(
+			agent.Provider, agentModelSettings.Model, agentModelSettings.ThinkingEffort, agentModelSettings.MaxTokens, logger);
 		ThinkingContext.Pending.Value = thinkingFields;
 
 		Dictionary<string, object> extensionData = new() { ["max_tokens"] = maxTokens };
@@ -354,7 +349,7 @@ public sealed partial class ConversationService(
 					pendingToolMsgIds.Add(entityId);
 			}
 		} catch (Exception ex) when (ex is not OperationCanceledException) {
-			string? errorMsg = this.ClassifyAiError(ex, agent, agentModelSettings);
+			string? errorMsg = ClassifyAiError(ex, agent, agentModelSettings);
 			if (errorMsg is not null) {
 				logger.LogError(ex, "AI provider error in {ChatId}. Model: {Model}, provider: {Provider}, history size: {HistoryCount}. {UserMessage}",
 					message.ChatId, agentModelSettings.Model, agent.Provider, chatHistory.Count, errorMsg);
@@ -632,27 +627,89 @@ public sealed partial class ConversationService(
 
 	private async Task ProcessMediaAsync(LisDbContext db, IncomingMessage message, CancellationToken ct) {
 		try {
-			ProcessedMedia? media = await mediaProcessor.ProcessAsync(message, ct);
-			if (media is null) return;
+			IReadOnlyList<ProcessedMedia> files = await mediaProcessor.ProcessAsync(message, ct);
+			if (files.Count == 0) return;
 
 			MessageEntity? entity = await db.Messages.FindAsync([message.DbId], ct);
 			if (entity is null) return;
 
-			entity.MediaData     = media.Data;
-			entity.MediaMimeType = media.MimeType;
-
-			if (media.Transcription is { Length: > 0 } transcript)
-				entity.Body = $"<Audio transcript: {transcript}>";
-			else if (message.MediaType is "audio" or "ptt")
-				entity.Body = "<Audio message>";
-
+			db.MessageMedia.AddRange(ApplyMedia(entity, files, DateTimeOffset.UtcNow));
 			await db.SaveChangesAsync(ct);
 		} catch (Exception ex) {
 			logger.LogWarning(ex, "Failed to process media for {Id}", message.ExternalId);
+			DiscardPendingMedia(db, message.DbId);
 		}
 	}
 
-	private string? ClassifyAiError(Exception ex, AgentEntity agent, ModelSettings modelSettings) {
+	/// <summary>
+	/// Applies the downloaded files to the message and returns one <c>message_media</c> row per
+	/// file. The file at position 0 is also kept in the <c>media_*</c> columns of the message,
+	/// which is what the context builder still reads. Audio files add their transcript, or an
+	/// audio marker, to the body in file order.
+	/// </summary>
+	internal static List<MessageMediaEntity> ApplyMedia(
+		MessageEntity entity, IReadOnlyList<ProcessedMedia> files, DateTimeOffset now) {
+
+		List<MessageMediaEntity> rows = new(files.Count);
+
+		foreach (ProcessedMedia file in files) {
+			rows.Add(new MessageMediaEntity {
+				MessageId = entity.Id,
+				Position  = file.Position,
+				MediaType = file.Type,
+				MimeType  = FitMimeType(file.MimeType, 128),
+				FileName  = file.FileName is { Length: > 256 } longName ? longName[..256] : file.FileName,
+				Data      = file.Data,
+				CreatedAt = now
+			});
+
+			if (file.Position == 0) {
+				entity.MediaData     = file.Data;
+				entity.MediaMimeType = FitMimeType(file.MimeType, 64);
+			}
+
+			if (file.Transcription is { Length: > 0 } transcript)
+				entity.Body = WithAudioText(entity.Body, $"<Audio transcript: {transcript}>");
+			else if (file.Type is "audio" or "ptt")
+				entity.Body = WithAudioText(entity.Body, "<Audio message>");
+		}
+
+		return rows;
+	}
+
+	/// <summary>
+	/// The MIME columns are bounded (<c>media_mime_type</c> is varchar(64), <c>mime_type</c> is
+	/// varchar(128)) and some real types are longer than 64 (the Office formats are). A type
+	/// that does not fit is stored as <c>application/octet-stream</c> instead of failing the save.
+	/// </summary>
+	internal static string FitMimeType(string mimeType, int maxLength) =>
+		mimeType.Length <= maxLength ? mimeType : "application/octet-stream";
+
+	/// <summary>
+	/// Drops what a failed media save left pending. The same context is used for the rest of
+	/// the turn, and rows left in the Added state would make every later save fail too.
+	/// </summary>
+	internal static void DiscardPendingMedia(LisDbContext db, long messageId) {
+		foreach (EntityEntry<MessageMediaEntity> row in db.ChangeTracker.Entries<MessageMediaEntity>().ToList())
+			if (row.State == EntityState.Added && row.Entity.MessageId == messageId)
+				row.State = EntityState.Detached;
+
+		foreach (EntityEntry<MessageEntity> message in db.ChangeTracker.Entries<MessageEntity>().ToList()) {
+			if (message.State != EntityState.Modified || message.Entity.Id != messageId) continue;
+
+			message.CurrentValues.SetValues(message.OriginalValues);
+			message.State = EntityState.Unchanged;
+		}
+	}
+
+	/// <summary>
+	/// Adds the audio marker to the text the user typed with the audio, instead of replacing it.
+	/// A Mattermost post can carry both a message and an audio file.
+	/// </summary>
+	internal static string WithAudioText(string? body, string audioText) =>
+		string.IsNullOrWhiteSpace(body) ? audioText : $"{body}\n{audioText}";
+
+	internal static string? ClassifyAiError(Exception ex, AgentEntity agent, ModelSettings modelSettings) {
 		string msg = ex.Message;
 
 		// Model not found (Anthropic: "model: X was not found", Codex: similar pattern)
@@ -684,6 +741,11 @@ public sealed partial class ConversationService(
 			return $"⚠️ Something went wrong with provider '{agent.Provider}': {userMsg}. Try again or use /auth codex if the issue persists.";
 		}
 
+		// OpenRouter API errors (invalid model id, no credits, upstream provider failure).
+		// The provider already put the status code and OpenRouter's own message in the text.
+		if (ex is HttpRequestException && msg.StartsWith("OpenRouter request failed", StringComparison.Ordinal))
+			return $"⚠️ Something went wrong with provider '{agent.Provider}': {msg}. Check the model with /model or try again.";
+
 		// WebSocket transport errors (connection dropped, idle timeout, server closed unexpectedly)
 		if (ex is WebSocketException)
 			return $"⚠️ Connection to provider '{agent.Provider}' was lost. Try again.";
@@ -692,6 +754,32 @@ public sealed partial class ConversationService(
 	}
 
 	// ── Extended thinking ───────────────────────────────────────────
+
+	/// <summary>
+	/// Resolves the thinking fields and the effective <c>max_tokens</c> for one LLM call.
+	/// The fields are Anthropic Messages API fields and only reach the wire through the
+	/// Anthropic HTTP handler. OpenRouter has no such handler, so the effort is not sent
+	/// there; raising <c>max_tokens</c> for it would only ask for output budget the request
+	/// does not need, which OpenRouter can refuse with 402 when the balance is short.
+	/// </summary>
+	internal static (JsonObject? Fields, int MaxTokens) ResolveThinking(
+		string provider, string model, string? effort, int maxTokens, ILogger logger) {
+		if (effort is not { Length: > 0 }) return (null, maxTokens);
+
+		if (provider.Equals(OpenRouterProviderKey, StringComparison.OrdinalIgnoreCase)) {
+			if (logger.IsEnabled(LogLevel.Debug))
+				logger.LogDebug("Thinking effort '{Effort}' is not forwarded to OpenRouter; max_tokens stays at {MaxTokens}", effort, maxTokens);
+			return (null, maxTokens);
+		}
+
+		(JsonObject? fields, int minMaxTokens) = BuildThinkingFields(model, effort, logger);
+		// Anthropic requires max_tokens > thinking.budget_tokens; for adaptive
+		// xhigh/max, the docs additionally require max_tokens ≥ 64000.
+		return (fields, Math.Max(maxTokens, minMaxTokens));
+	}
+
+	/// <summary>Provider key of OpenRouter agents. Must match <c>OpenRouterSetup.ProviderKey</c>.</summary>
+	internal const string OpenRouterProviderKey = "openrouter";
 
 	/// <summary>
 	/// Builds the top-level request fields ("thinking", "output_config") injected into
